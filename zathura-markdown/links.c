@@ -1,9 +1,40 @@
 /* SPDX-License-Identifier: Zlib */
 
 #include <glib.h>
+#include <math.h>
+#include <string.h>
 
 #include "plugin.h"
-#include "math.h"
+
+static char* resolve_relative_file(const char* doc_dir, const char* uri) {
+  if (doc_dir == NULL || uri == NULL || uri[0] == '\0' || uri[0] == '#') {
+    return NULL;
+  }
+
+  /* Strip #fragment for filesystem resolution */
+  const char* hash = strchr(uri, '#');
+  char* raw_path   = (hash != NULL) ? g_strndup(uri, (gsize)(hash - uri)) : g_strdup(uri);
+  if (raw_path[0] == '\0') {
+    g_free(raw_path);
+    return NULL;
+  }
+
+  /* Unescape percent-encoding like %20 */
+  char* unescaped = g_uri_unescape_string(raw_path, NULL);
+  g_free(raw_path);
+  if (unescaped == NULL) {
+    return NULL;
+  }
+
+  char* resolved = g_canonicalize_filename(unescaped, doc_dir);
+  g_free(unescaped);
+
+  if (resolved != NULL && g_file_test(resolved, G_FILE_TEST_IS_REGULAR)) {
+    return resolved;
+  }
+  g_free(resolved);
+  return NULL;
+}
 
 girara_list_t* markdown_page_links_get(zathura_page_t* page, void* data, zathura_error_t* error) {
   if (page == NULL) {
@@ -42,6 +73,7 @@ girara_list_t* markdown_page_links_get(zathura_page_t* page, void* data, zathura
 
     zathura_link_type_t type     = ZATHURA_LINK_INVALID;
     zathura_link_target_t target = {ZATHURA_LINK_DESTINATION_UNKNOWN, NULL, 0, -1, -1, -1, -1, 0};
+    char* resolved_file          = NULL;
 
     if (fz_is_external_link(markdown_document->ctx, link->uri) == 1) {
       if (strstr(link->uri, "file://") == link->uri) {
@@ -51,6 +83,9 @@ girara_list_t* markdown_page_links_get(zathura_page_t* page, void* data, zathura
         type         = ZATHURA_LINK_URI;
         target.value = link->uri;
       }
+    } else if ((resolved_file = resolve_relative_file(markdown_document->doc_dir, link->uri)) != NULL) {
+      type         = ZATHURA_LINK_GOTO_REMOTE;
+      target.value = resolved_file;
     } else {
       float x = 0;
       float y = 0;
@@ -73,6 +108,7 @@ girara_list_t* markdown_page_links_get(zathura_page_t* page, void* data, zathura
     if (zathura_link != NULL) {
       girara_list_append(list, zathura_link);
     }
+    g_free(resolved_file);
   }
   fz_drop_link(markdown_document->ctx, link_head);
   g_mutex_unlock(&markdown_document->mutex);
