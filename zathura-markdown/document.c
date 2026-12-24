@@ -7,6 +7,7 @@
 #include <cmark-gfm-core-extensions.h>
 
 #include "plugin.h"
+#include "math.h"
 #include <girara/log.h>
 #include <girara/utils.h>
 
@@ -14,6 +15,14 @@
 #define MARKDOWN_PAGE_WIDTH 600.0f
 #define MARKDOWN_PAGE_HEIGHT 800.0f
 #define MARKDOWN_PAGE_EM 11.0f
+
+/* Lay out into a single tall page for continuous scrolling, then trim to the
+ * rendered content height. Documents taller than MARKDOWN_SINGLE_PAGE_MAX_HEIGHT
+ * fall back to paginated layout to avoid exceeding Cairo's surface size limits. */
+#define MARKDOWN_CONTINUOUS_MAX_HEIGHT 100000.0f
+#define MARKDOWN_SINGLE_PAGE_MAX_HEIGHT 15000.0f
+#define MARKDOWN_PAGE_MIN_HEIGHT 200.0f
+#define MARKDOWN_PAGE_BOTTOM_MARGIN (MARKDOWN_PAGE_EM * 2.0f)
 
 /* route mupdf warnings to the girara log instead of raw stderr */
 static void mupdf_warning_callback(void* GIRARA_UNUSED(user), const char* message) {
@@ -88,6 +97,9 @@ static char* markdown_wrap_html(const char* body) {
       "del { text-decoration: line-through; }\n"
       "table { border-collapse: collapse; }\n"
       "th, td { border: 1px solid #ccc; padding: 0.2em 0.5em; }\n"
+      ".math-display { text-align: center; margin: 0.6em 0; }\n"
+      ".math-display img { max-width: 100%; height: auto; }\n"
+      "img.math-inline { max-width: 100%; height: auto; }\n"
       "</style>\n</head>\n<body>\n";
   static const char* footer = "\n</body>\n</html>\n";
 
@@ -128,16 +140,46 @@ zathura_error_t markdown_document_open(zathura_document_t* document) {
     goto error_free;
   }
 
-  /* convert markdown -> HTML fragment -> full HTML document */
-  char* html_body = markdown_to_html(markdown, markdown_length);
+  /* extract LaTeX math spans before cmark parses escapes/emphasis */
+  markdown_math_ctx_t* math_ctx = NULL;
+  char* preprocessed            = markdown_math_extract(markdown, markdown_length, &math_ctx);
   g_free(markdown);
-  if (html_body == NULL) {
+  if (preprocessed == NULL) {
+    markdown_math_ctx_free(math_ctx);
     error = ZATHURA_ERROR_UNKNOWN;
     goto error_free;
   }
 
-  char* html = markdown_wrap_html(html_body);
-  free(html_body);
+  /* convert markdown -> HTML fragment -> restore rendered math -> full HTML */
+  char* html_body = markdown_to_html(preprocessed, strlen(preprocessed));
+  g_free(preprocessed);
+  if (html_body == NULL) {
+    markdown_math_ctx_free(math_ctx);
+    error = ZATHURA_ERROR_UNKNOWN;
+    goto error_free;
+  }
+
+  bool has_math        = (math_ctx != NULL);
+  char* html_with_math = NULL;
+  if (has_math) {
+    html_with_math = markdown_math_render_and_restore(html_body, math_ctx);
+    free(html_body);
+    markdown_math_ctx_free(math_ctx);
+    math_ctx = NULL;
+    if (html_with_math == NULL) {
+      error = ZATHURA_ERROR_UNKNOWN;
+      goto error_free;
+    }
+  } else {
+    html_with_math = html_body;
+  }
+
+  char* html = markdown_wrap_html(html_with_math);
+  if (has_math) {
+    g_free(html_with_math);
+  } else {
+    free(html_with_math);
+  }
 
   /* hand the HTML off to mupdf */
   fz_buffer* volatile buffer = NULL;
@@ -164,16 +206,61 @@ zathura_error_t markdown_document_open(zathura_document_t* document) {
     goto error_free;
   }
 
-  /* lay out the reflowable document and count its pages */
+  /* Lay out the reflowable document as a single continuous stream and measure
+   * the actual rendered content height via bbox device. */
+  fz_page* volatile page0        = NULL;
+  fz_device* volatile bbox_dev   = NULL;
+  fz_rect content_bbox           = fz_empty_rect;
+  int volatile page_count        = 0;
+
   fz_try(markdown_document->ctx) {
-    fz_layout_document(markdown_document->ctx, markdown_document->document, MARKDOWN_PAGE_WIDTH, MARKDOWN_PAGE_HEIGHT,
-                       MARKDOWN_PAGE_EM);
-    zathura_document_set_number_of_pages(document,
-                                         fz_count_pages(markdown_document->ctx, markdown_document->document));
+    fz_layout_document(markdown_document->ctx, markdown_document->document, MARKDOWN_PAGE_WIDTH,
+                       MARKDOWN_CONTINUOUS_MAX_HEIGHT, MARKDOWN_PAGE_EM);
+    page_count = fz_count_pages(markdown_document->ctx, markdown_document->document);
+    if (page_count == 1) {
+      page0    = fz_load_page(markdown_document->ctx, markdown_document->document, 0);
+      bbox_dev = fz_new_bbox_device(markdown_document->ctx, &content_bbox);
+      fz_run_page(markdown_document->ctx, page0, bbox_dev, fz_identity, NULL);
+    }
+  }
+  fz_always(markdown_document->ctx) {
+    if (bbox_dev != NULL) {
+      fz_close_device(markdown_document->ctx, bbox_dev);
+      fz_drop_device(markdown_document->ctx, bbox_dev);
+    }
+    if (page0 != NULL) {
+      fz_drop_page(markdown_document->ctx, page0);
+    }
   }
   fz_catch(markdown_document->ctx) {
     error = ZATHURA_ERROR_UNKNOWN;
     goto error_free;
+  }
+
+  float content_height = MARKDOWN_PAGE_MIN_HEIGHT;
+  if (page_count == 1 && !fz_is_empty_rect(content_bbox) && !fz_is_infinite_rect(content_bbox)) {
+    content_height = content_bbox.y1 + MARKDOWN_PAGE_BOTTOM_MARGIN;
+    if (content_height < MARKDOWN_PAGE_MIN_HEIGHT) {
+      content_height = MARKDOWN_PAGE_MIN_HEIGHT;
+    }
+  }
+
+  if (page_count == 1 && content_height <= MARKDOWN_SINGLE_PAGE_MAX_HEIGHT) {
+    markdown_document->continuous        = true;
+    markdown_document->continuous_width  = MARKDOWN_PAGE_WIDTH;
+    markdown_document->continuous_height = content_height;
+    zathura_document_set_number_of_pages(document, 1);
+  } else {
+    fz_try(markdown_document->ctx) {
+      fz_layout_document(markdown_document->ctx, markdown_document->document, MARKDOWN_PAGE_WIDTH,
+                         MARKDOWN_PAGE_HEIGHT, MARKDOWN_PAGE_EM);
+      zathura_document_set_number_of_pages(document,
+                                           fz_count_pages(markdown_document->ctx, markdown_document->document));
+    }
+    fz_catch(markdown_document->ctx) {
+      error = ZATHURA_ERROR_UNKNOWN;
+      goto error_free;
+    }
   }
 
   zathura_document_set_data(document, markdown_document);

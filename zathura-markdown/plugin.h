@@ -11,9 +11,12 @@
 #include <cairo.h>
 
 typedef struct markdown_document_s {
-  fz_context* ctx;       /**< Context */
-  fz_document* document; /**< mupdf document (HTML rendered from markdown) */
+  fz_context* ctx;         /**< Context */
+  fz_document* document;   /**< mupdf document (HTML rendered from markdown) */
   GMutex mutex;
+  bool continuous;         /**< True when laid out as a single continuous page */
+  float continuous_width;  /**< Width of the continuous page */
+  float continuous_height; /**< Trimmed content height of the continuous page */
 } markdown_document_t;
 
 typedef struct markdown_page_s {

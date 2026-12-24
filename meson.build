@@ -86,6 +86,7 @@ sources = files(
   'zathura-markdown/document.c',
   'zathura-markdown/index.c',
   'zathura-markdown/links.c',
+  'zathura-markdown/math.c',
   'zathura-markdown/page.c',
   'zathura-markdown/plugin.c',
   'zathura-markdown/render.c',
