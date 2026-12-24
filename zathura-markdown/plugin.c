@@ -4,10 +4,11 @@
 
 ZATHURA_PLUGIN_REGISTER_WITH_FUNCTIONS("markdown", VERSION,
                                        ZATHURA_PLUGIN_FUNCTIONS({
-                                           .document_open           = markdown_document_open,
-                                           .document_free           = markdown_document_free,
-                                           .document_index_generate = markdown_document_index_generate,
-                                           .page_init               = markdown_page_init,
+                                           .document_open            = markdown_document_open,
+                                           .document_free            = markdown_document_free,
+                                           .document_index_generate  = markdown_document_index_generate,
+                                           .document_get_information = markdown_document_get_information,
+                                           .page_init                = markdown_page_init,
                                            .page_clear              = markdown_page_clear,
                                            .page_search_text        = markdown_page_search_text,
                                            .page_links_get          = markdown_page_links_get,

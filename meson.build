@@ -83,8 +83,11 @@ flags = [
 flags = cc.get_supported_arguments(flags)
 
 sources = files(
+  'zathura-markdown/blocks.c',
   'zathura-markdown/document.c',
+  'zathura-markdown/frontmatter.c',
   'zathura-markdown/index.c',
+  'zathura-markdown/latex_math.c',
   'zathura-markdown/links.c',
   'zathura-markdown/page.c',
   'zathura-markdown/plugin.c',

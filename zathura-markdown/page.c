@@ -26,6 +26,12 @@ zathura_error_t markdown_page_init(zathura_page_t* page) {
   fz_try(markdown_page->ctx) {
     markdown_page->page = fz_load_page(markdown_document->ctx, markdown_document->document, index);
     markdown_page->bbox = fz_bound_page(markdown_document->ctx, (fz_page*)markdown_page->page);
+    if (markdown_document->continuous) {
+      markdown_page->bbox.x0 = 0.0f;
+      markdown_page->bbox.y0 = 0.0f;
+      markdown_page->bbox.x1 = markdown_document->continuous_width;
+      markdown_page->bbox.y1 = markdown_document->continuous_height;
+    }
     markdown_page->text = fz_new_stext_page(markdown_page->ctx, markdown_page->bbox);
   }
   fz_catch(markdown_page->ctx) {
